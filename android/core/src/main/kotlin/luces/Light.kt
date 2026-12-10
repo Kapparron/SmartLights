@@ -112,16 +112,22 @@ class Wiz(
         fun discover(timeoutMs: Int = 2000): List<String> = discoverMacs(timeoutMs).values.toList()
 
         /** Como [discover] pero devuelve MAC -> IP (la MAC puede ser "" si la bombilla no la envía). */
-        fun discoverMacs(timeoutMs: Int = 2000): Map<String, String> {
+        fun discoverMacs(timeoutMs: Int = 3000): Map<String, String> {
             val found = linkedMapOf<String, String>()
             val msg = """{"method":"getPilot","params":{}}""".toByteArray()
             DatagramSocket().use { s ->
                 s.broadcast = true
                 s.soTimeout = 500
-                repeat(2) { s.send(DatagramPacket(msg, msg.size, InetAddress.getByName("255.255.255.255"), PORT)) }
+                val bcast = InetAddress.getByName("255.255.255.255")
                 val end = System.currentTimeMillis() + timeoutMs
+                var nextSend = 0L
                 val buf = ByteArray(4096)
                 while (System.currentTimeMillis() < end) {
+                    // las bombillas recién reiniciadas tardan en contestar: se repite el broadcast
+                    if (System.currentTimeMillis() >= nextSend) {
+                        runCatching { s.send(DatagramPacket(msg, msg.size, bcast, PORT)) }
+                        nextSend = System.currentTimeMillis() + 700
+                    }
                     try {
                         val p = DatagramPacket(buf, buf.size)
                         s.receive(p)
