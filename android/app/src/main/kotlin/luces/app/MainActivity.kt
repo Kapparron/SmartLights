@@ -101,7 +101,7 @@ class MainActivity : Activity() {
         summary = TextView(this).apply { textSize = 14f; setTextColor(cMuted); text = " " }
         titles.addView(summary)
         header.addView(titles, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        header.addView(circleButton("↻", 44, cSurface, cText, 20f) { refresh(); snack("Actualizando…") },
+        header.addView(circleButton("↻", 44, cSurface, cText, 20f) { lastRelocate = 0; relocate(); refresh(); snack("Actualizando…") },
             LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(10) })
         power = PowerButton(this).apply { setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK); toggleAll() } }
         header.addView(power, LinearLayout.LayoutParams(dp(44), dp(44)))
@@ -236,8 +236,8 @@ class MainActivity : Activity() {
                 ui.post {
                     inFlight.remove(l.id)
                     if (((l as? Wiz)?.mac ?: (l as? Tapo)?.mac) != macAntes) saveLights()  // aprende la MAC de bombillas antiguas
-                    if (r.isFailure) relocate()
-                    cards[l.id]?.let { c -> r.fold({ c.bind(it) }, { e -> c.showError(e.message ?: "Sin respuesta") }) }
+                    if (r.isFailure && relocateAlInicio) { relocateAlInicio = false; relocate() }  // solo una vez, al arrancar
+                    cards[l.id]?.let { c -> r.fold({ c.bind(it) }, { _ -> c.showError("Bombilla sin conexión, compruebe que está encendida y pulse el botón ↻.") }) }
                     updateSummary()
                     updateGroups()
                 }
@@ -245,13 +245,14 @@ class MainActivity : Activity() {
         }
     }
 
+    private var relocateAlInicio = true
     private var relocating = false
     private var lastRelocate = 0L
 
     /** Si una WiZ no responde, puede que el router le haya dado otra IP: rebusca y la reubica por MAC. */
     private fun relocate() {
         val now = System.currentTimeMillis()
-        if (relocating || now - lastRelocate < 15000) return
+        if (relocating || now - lastRelocate < 6000) return
         relocating = true; lastRelocate = now
         io.execute {
             val found = runCatching { Wiz.discoverMacs() }.getOrDefault(emptyMap())
@@ -381,7 +382,6 @@ class MainActivity : Activity() {
         }
         private val body = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
         private val err = TextView(this@MainActivity).apply { textSize = 13f; setTextColor(cDanger); visibility = View.GONE; setPadding(0, dp(12), 0, 0) }
-        private val retry = pill("Reintentar", filled = false) { refresh() }.apply { visibility = View.GONE }
 
         var controls: Controls? = null
         private var binding = false
@@ -407,7 +407,6 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(dp(36), dp(44)))
             root.addView(head)
             root.addView(err)
-            root.addView(retry, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)).apply { topMargin = dp(10) })
             root.addView(body, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
 
             sw.setOnCheckedChangeListener { v, on ->
@@ -447,7 +446,7 @@ class MainActivity : Activity() {
             online = true
             last = s
             isOn = s.on
-            err.visibility = View.GONE; retry.visibility = View.GONE
+            err.visibility = View.GONE
             root.alpha = 1f
             dot.background = rounded(cOk, 99)
             sub.text = "${light.kind} · ${light.host}"
@@ -474,7 +473,6 @@ class MainActivity : Activity() {
             dot.background = rounded(cDanger, 99)
             sub.text = "Sin conexión"
             err.text = msg; err.visibility = View.VISIBLE
-            retry.visibility = View.VISIBLE
             root.alpha = 0.75f
             bulb.set(false, bulb.color, 0.5f)
         }
@@ -850,12 +848,17 @@ class MainActivity : Activity() {
     private fun showCardMenu(anchor: View, l: Light) {
         val pm = PopupMenu(this, anchor, Gravity.END)
         if (l is Tapo) pm.menu.add(0, 3, 0, "Programaciones")
-        pm.menu.add(0, 1, 1, "Renombrar")
-        pm.menu.add(0, 2, 2, "Quitar")
+        val pos = lights.indexOf(l)
+        if (pos > 0) pm.menu.add(0, 4, 1, "Subir")
+        if (pos in 0 until lights.size - 1) pm.menu.add(0, 5, 1, "Bajar")
+        pm.menu.add(0, 1, 2, "Renombrar")
+        pm.menu.add(0, 2, 3, "Quitar")
         pm.setOnMenuItemClickListener {
             when (it.itemId) {
                 1 -> renameSheet(l)
                 2 -> removeSheet(l)
+                4 -> moveLight(l, -1)
+                5 -> moveLight(l, 1)
                 3 -> startActivity(android.content.Intent(this, SchedulesActivity::class.java).putExtra("id", l.id))
             }
             true
@@ -987,6 +990,16 @@ class MainActivity : Activity() {
             dismiss()
         }
         input.requestFocus()
+    }
+
+    /** Sube o baja una bombilla en la lista; el orden se guarda. */
+    private fun moveLight(l: Light, delta: Int) {
+        val i = lights.indexOf(l)
+        val j = i + delta
+        if (i < 0 || j !in lights.indices) return
+        java.util.Collections.swap(lights, i, j)
+        saveLights()
+        lights.forEachIndexed { k, x -> cards[x.id]?.root?.let { v -> if (list.indexOfChild(v) != k) { list.removeView(v); list.addView(v, k) } } }
     }
 
     private fun removeSheet(l: Light) {
